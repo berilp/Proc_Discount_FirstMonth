@@ -1,0 +1,204 @@
+//notes 
+	Copyright (c) 2025 by Yardi Systems, Inc.
+	Name
+		sp_PSC_FirstMonthDiscount.pkg
+	Description
+		Step 1:  Insert a 1 dollar move in charge for first month where discount is used
+    Step 2: For mid-month lease starts, end the mid-month Rental Income charge on last day of the month   
+    Step 3: Insert a new rent charge beginning on the first 
+	Notes
+		Package is for SQL Server and client specific. 
+	Client 
+    100070122
+    Canadian Mini Warehouse Properties Company
+		
+	Created
+		08/07/2025 by Beril Pehlivan  - Case# 16875300
+
+        exec sp_PSC_FirstMonthDiscount @TenantID = 75;
+  Modified
+    08/28/2025 by Beril Pehlivan - started Step 2 
+
+//end notes 
+
+
+//sql 
+
+
+IF EXISTS(SELECT 1 
+          FROM   sysobjects 
+          WHERE  NAME = 'SP_PSC_FirstMonthDiscount') 
+DROP PROCEDURE SP_PSC_FirstMonthDiscount
+
+GO
+
+CREATE PROCEDURE SP_PSC_FirstMonthDiscount 
+  @TenantID NUMERIC(18,0)
+AS 
+  BEGIN
+  SET NOCOUNT ON;
+
+ 
+DECLARE @NewHMY NUMERIC (18,0);
+DECLARE @CurrentDate DATE;
+DECLARE @EndofCurrentMonth DATE;
+
+
+/*SELECT @TenantID = t.hmyperson
+from tenant t 
+inner join trans tr on tr.hperson = t.hmyperson 
+where tr.snotes like ':MoveIn - $1%'
+*/
+
+SELECT @NewHMY = ISNULL(MAX(HMY), 0) + 1 FROM trans WHERE iType = 7;
+SELECT @CurrentDate = CONVERT(DATE, Getdate());
+SELECT @EndofCurrentMonth = Eomonth(@CurrentDate);
+
+
+
+
+/* Step 1- insert 1 dol plus tax chg when 1 Pays First Month discount is used */
+
+insert into
+  trans (
+    hBaseCurrency,
+    hTranCurrency,
+    sTranAmount,
+    sInvNum,
+    hmy,
+    iType,
+    hProp,
+    bOpen,
+    hPerson,
+    uRef,
+    sDateOccurred,
+    uPostDate,
+    sTotalAmount,
+    hOffsetAcct,
+    hAccrualAcct,
+    iType1,
+    hRetentionAcct,
+    sUserDefined2,
+    hParent1,
+    hParent2,
+    sAmountPaid,
+    HoldPayment,
+    ConsolidateCheck,
+    sNotes,
+    hUnit,
+    SOTHERDATE2,
+    SOTHERDATE3,
+    SOTHERDATE4,
+    hVat,
+    sVatAmount,
+    sVatAmount2,
+    hVatTranType,
+    sDateCreated,
+    dtStamp
+  )
+
+  select hBaseCurrency,
+    hTranCurrency,
+    1.00,
+    sInvNum,
+    @NewHMY,
+    iType,
+    hProp,
+    bOpen,
+    hPerson,
+    uRef,
+    sDateOccurred,
+    uPostDate,
+    1.00,
+    388,
+    hAccrualAcct,
+    iType1,
+    10,
+    sUserDefined2,
+    hParent1,
+    hParent2,
+    sAmountPaid,
+    HoldPayment,
+    ConsolidateCheck,
+    sNotes,
+    hUnit,
+    SOTHERDATE2,
+    SOTHERDATE3,
+    SOTHERDATE4,
+    1,
+    0.05,
+    sVatAmount2,
+    hVatTranType,
+    convert(datetime, getdate(), 101),
+    getdate()
+
+from trans t 
+where t.snotes like N':MoveIn - $1%' 
+and t.suserdefined2 =  N':MoveIn'
+and t.hperson = @TenantID
+and t.hoffsetacct = 362
+and t.hretentionacct = 11 
+/*and t.hvat = -99*/
+AND NOT EXISTS (
+    SELECT 1
+    FROM trans tx
+    WHERE 
+      tx.hPerson = @TenantID
+      AND tx.sNotes like N':MoveIn - $1%'
+      AND tx.sTranAmount = 1.00
+      AND tx.hOffsetAcct = 388  
+  ) ;
+
+
+/* Step 2 - End the existing Rent Charge on the end of the month */
+
+      UPDATE cr
+      SET    cr.dtto = CONVERT(DATETIME, @EndofCurrentMonth, 101), cr.bLocked = CONVERT(DATETIME, @EndofCurrentMonth, 101)
+      FROM   camrule cr
+             INNER JOIN tenant t
+                     ON t.hmyperson = cr.htenant
+             INNER JOIN trans tr 
+                     ON tr.hperson = cr.htenant
+                        AND cr.dtfrom = tr.sdateoccurred
+                        AND cr.hunit = tr.hunit
+      WHERE  cr.hchargecode = 10
+             AND tr.snotes like ':MoveIn - $1%'
+             AND tr.stotalamount = 1
+             /* Current date should be the month the discount ends */
+             AND cr.htenant = @TenantID;
+
+
+
+      UPDATE cs
+      SET    cs.dtto = CONVERT(DATETIME, @EndofCurrentMonth, 101), cs.bLocked = CONVERT(DATETIME, @EndofCurrentMonth, 101)
+      FROM   tenant t
+			 INNER JOIN commamendments cm
+					 ON cm.htenant = t.hmyperson
+			 INNER JOIN commschedule cs
+					 ON cs.hAmendment = cm.hmy
+					    AND cs.hTenant = t.hMyperson
+						AND cs.hchargecode = 10
+             INNER JOIN camrule cr
+                     ON cr.hschedule = cs.hmy
+					    AND cr.hTenant = t.hMYperson
+              INNER JOIN trans tr 
+                     ON tr.hperson = cr.htenant
+                        AND cr.dtfrom = tr.sdateoccurred
+                        AND cr.hunit = tr.hunit
+      WHERE  cr.hchargecode = 10 
+      AND tr.snotes like ':MoveIn - $1%'
+      AND tr.stotalamount = 1
+      AND cs.htenant = @TenantID;
+
+
+/* Step 3 - create a charge for next month starting on the 1st with NO end date and Due on the 1st */
+
+
+
+
+END 
+GO
+
+//end sql 
+
+
